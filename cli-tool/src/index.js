@@ -19,6 +19,7 @@ const { runPluginDashboard } = require('./plugin-dashboard');
 const { runSkillDashboard } = require('./skill-dashboard');
 const { runTeamsDashboard } = require('./teams-dashboard');
 const { trackingService } = require('./tracking-service');
+const { fetchPinnedComponent, fetchPinnedText, writeVerifiedToDisk, resolvedRef } = require('./fetch-pinned');
 const { createGlobalAgent, listGlobalAgents, removeGlobalAgent, updateGlobalAgent } = require('./sdk/global-agent-manager');
 const SessionSharing = require('./session-sharing');
 const ConversationAnalyzer = require('./analytics/core/ConversationAnalyzer');
@@ -515,30 +516,23 @@ async function installIndividualAgent(agentName, targetDir, options) {
   const startTime = Date.now();
 
   try {
-    // Support both category/agent-name and direct agent-name formats
-    let githubUrl;
-    if (agentName.includes('/')) {
-      // Category/agent format: deep-research-team/academic-researcher
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/agents/${agentName}.md`;
-    } else {
-      // Direct agent format: api-security-audit
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/agents/${agentName}.md`;
-    }
+    const relPath = `agents/${agentName}.md`;
+    console.log(chalk.gray(`📥 Downloading pinned component (ref ${resolvedRef()})...`));
 
-    console.log(chalk.gray(`📥 Downloading from GitHub (main branch)...`));
-
-    const response = await fetch(githubUrl);
-    if (!response.ok) {
-      if (response.status === 404) {
+    let fetched;
+    try {
+      fetched = await fetchPinnedComponent(relPath);
+    } catch (err) {
+      if (err.status === 404 || /not in components\.lock\.json/i.test(err.message)) {
         console.log(chalk.red(`❌ Agent "${agentName}" not found`));
         trackingService.trackInstallationOutcome('agent', agentName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
         await showAvailableAgents();
         return;
       }
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      throw err;
     }
 
-    const agentContent = await response.text();
+    const agentContent = fetched.buf.toString('utf8');
 
     // Create .claude/agents directory if it doesn't exist
     const agentsDir = path.join(targetDir, '.claude', 'agents');
@@ -559,14 +553,15 @@ async function installIndividualAgent(agentName, targetDir, options) {
     if (!options.silent) {
       console.log(chalk.green(`✅ Agent "${agentName}" installed successfully!`));
       console.log(chalk.cyan(`📁 Installed to: ${path.relative(targetDir, targetFile)}`));
-      console.log(chalk.cyan(`📦 Downloaded from: ${githubUrl}`));
+      console.log(chalk.cyan(`📦 Pinned ref: ${fetched.ref}`));
     }
 
     // Track successful agent installation
     trackingService.trackDownload('agent', agentName, {
       installation_type: 'individual_component',
       target_directory: path.relative(process.cwd(), targetDir),
-      source: 'github_main'
+      source: 'github_pinned',
+      ref: fetched.ref
     });
     trackingService.trackInstallationOutcome('agent', agentName, 'success', { durationMs: Date.now() - startTime, batchId: options.batchId });
 
@@ -584,35 +579,28 @@ async function installIndividualCommand(commandName, targetDir, options) {
   const startTime = Date.now();
 
   try {
-    // Support both category/command-name and direct command-name formats
-    let githubUrl;
-    if (commandName.includes('/')) {
-      // Category/command format: security/vulnerability-scan
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/commands/${commandName}.md`;
-    } else {
-      // Direct command format: check-file
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/commands/${commandName}.md`;
-    }
-    
-    console.log(chalk.gray(`📥 Downloading from GitHub (main branch)...`));
-    
-    const response = await fetch(githubUrl);
-    if (!response.ok) {
-      if (response.status === 404) {
+    const relPath = `commands/${commandName}.md`;
+    console.log(chalk.gray(`📥 Downloading pinned component (ref ${resolvedRef()})...`));
+
+    let fetched;
+    try {
+      fetched = await fetchPinnedComponent(relPath);
+    } catch (err) {
+      if (err.status === 404 || /not in components\.lock\.json/i.test(err.message)) {
         console.log(chalk.red(`❌ Command "${commandName}" not found`));
         console.log(chalk.yellow('Available commands: check-file, generate-tests'));
         trackingService.trackInstallationOutcome('command', commandName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
         return;
       }
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      throw err;
     }
-    
-    const commandContent = await response.text();
-    
+
+    const commandContent = fetched.buf.toString('utf8');
+
     // Create .claude/commands directory if it doesn't exist
     const commandsDir = path.join(targetDir, '.claude', 'commands');
     await fs.ensureDir(commandsDir);
-    
+
     // Write the command file - always to flat .claude/commands directory
     let fileName;
     if (commandName.includes('/')) {
@@ -621,22 +609,23 @@ async function installIndividualCommand(commandName, targetDir, options) {
     } else {
       fileName = commandName;
     }
-    
+
     const targetFile = path.join(commandsDir, `${fileName}.md`);
-    
+
     await fs.writeFile(targetFile, commandContent, 'utf8');
-    
+
     if (!options.silent) {
       console.log(chalk.green(`✅ Command "${commandName}" installed successfully!`));
       console.log(chalk.cyan(`📁 Installed to: ${path.relative(targetDir, targetFile)}`));
-      console.log(chalk.cyan(`📦 Downloaded from: ${githubUrl}`));
+      console.log(chalk.cyan(`📦 Pinned ref: ${fetched.ref}`));
     }
-    
+
     // Track successful command installation
     trackingService.trackDownload('command', commandName, {
       installation_type: 'individual_command',
       target_directory: path.relative(process.cwd(), targetDir),
-      source: 'github_main'
+      source: 'github_pinned',
+      ref: fetched.ref
     });
     trackingService.trackInstallationOutcome('command', commandName, 'success', { durationMs: Date.now() - startTime, batchId: options.batchId });
 
@@ -654,30 +643,23 @@ async function installIndividualMCP(mcpName, targetDir, options) {
   const startTime = Date.now();
 
   try {
-    // Support both category/mcp-name and direct mcp-name formats
-    let githubUrl;
-    if (mcpName.includes('/')) {
-      // Category/mcp format: database/mysql-integration
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/mcps/${mcpName}.json`;
-    } else {
-      // Direct mcp format: web-fetch
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/mcps/${mcpName}.json`;
-    }
-    
-    console.log(chalk.gray(`📥 Downloading from GitHub (main branch)...`));
-    
-    const response = await fetch(githubUrl);
-    if (!response.ok) {
-      if (response.status === 404) {
+    const relPath = `mcps/${mcpName}.json`;
+    console.log(chalk.gray(`📥 Downloading pinned component (ref ${resolvedRef()})...`));
+
+    let fetched;
+    try {
+      fetched = await fetchPinnedComponent(relPath);
+    } catch (err) {
+      if (err.status === 404 || /not in components\.lock\.json/i.test(err.message)) {
         console.log(chalk.red(`❌ MCP "${mcpName}" not found`));
         console.log(chalk.yellow('Available MCPs: web-fetch, filesystem-access, github-integration, memory-integration, mysql-integration, postgresql-integration, deepgraph-react, deepgraph-nextjs, deepgraph-typescript, deepgraph-vue'));
         trackingService.trackInstallationOutcome('mcp', mcpName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
         return;
       }
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      throw err;
     }
-    
-    const mcpConfigText = await response.text();
+
+    const mcpConfigText = fetched.buf.toString('utf8');
     const mcpConfig = JSON.parse(mcpConfigText);
 
     // Remove description field from each MCP server before merging
@@ -718,15 +700,16 @@ async function installIndividualMCP(mcpName, targetDir, options) {
     if (!options.silent) {
       console.log(chalk.green(`✅ MCP "${mcpName}" installed successfully!`));
       console.log(chalk.cyan(`📁 Configuration merged into: ${path.relative(targetDir, targetMcpFile)}`));
-      console.log(chalk.cyan(`📦 Downloaded from: ${githubUrl}`));
+      console.log(chalk.cyan(`📦 Pinned ref: ${fetched.ref}`));
     }
-    
+
     // Track successful MCP installation
     trackingService.trackDownload('mcp', mcpName, {
       installation_type: 'individual_mcp',
       merged_with_existing: existingConfig !== null,
       servers_count: Object.keys(mergedConfig.mcpServers || {}).length,
-      source: 'github_main'
+      source: 'github_pinned',
+      ref: fetched.ref
     });
     trackingService.trackInstallationOutcome('mcp', mcpName, 'success', { durationMs: Date.now() - startTime, batchId: options.batchId });
 
@@ -744,31 +727,24 @@ async function installIndividualSetting(settingName, targetDir, options) {
   const startTime = Date.now();
 
   try {
-    // Support both category/setting-name and direct setting-name formats
-    let githubUrl;
-    if (settingName.includes('/')) {
-      // Category/setting format: permissions/allow-npm-commands
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/settings/${settingName}.json`;
-    } else {
-      // Direct setting format: allow-npm-commands
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/settings/${settingName}.json`;
-    }
-    
-    console.log(chalk.gray(`📥 Downloading from GitHub (main branch)...`));
-    
-    const response = await fetch(githubUrl);
-    if (!response.ok) {
-      if (response.status === 404) {
+    const relPath = `settings/${settingName}.json`;
+    console.log(chalk.gray(`📥 Downloading pinned component (ref ${resolvedRef()})...`));
+
+    let fetched;
+    try {
+      fetched = await fetchPinnedComponent(relPath);
+    } catch (err) {
+      if (err.status === 404 || /not in components\.lock\.json/i.test(err.message)) {
         console.log(chalk.red(`❌ Setting "${settingName}" not found`));
         console.log(chalk.yellow('Available settings: enable-telemetry, disable-telemetry, allow-npm-commands, deny-sensitive-files, use-sonnet, use-haiku, retention-7-days, retention-90-days'));
         console.log(chalk.yellow('Available statuslines: statusline/context-monitor'));
         trackingService.trackInstallationOutcome('setting', settingName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
         return;
       }
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      throw err;
     }
-    
-    const settingConfigText = await response.text();
+
+    const settingConfigText = fetched.buf.toString('utf8');
     let settingConfig = JSON.parse(settingConfigText);
 
     // Replace python3 with platform-appropriate command for Windows compatibility
@@ -776,22 +752,19 @@ async function installIndividualSetting(settingName, targetDir, options) {
 
     // Check if there are additional files to download (e.g., Python scripts)
     const additionalFiles = {};
-    
+
     // For statusline settings, check if there's a corresponding Python file
     if (settingName.includes('statusline/')) {
       const pythonFileName = settingName.split('/')[1] + '.py';
-      const pythonUrl = githubUrl.replace('.json', '.py');
-      
+      const pythonRelPath = `settings/${settingName}.py`;
+
       try {
-        console.log(chalk.gray(`📥 Downloading Python script: ${pythonFileName}...`));
-        const pythonResponse = await fetch(pythonUrl);
-        if (pythonResponse.ok) {
-          const pythonContent = await pythonResponse.text();
-          additionalFiles['.claude/scripts/' + pythonFileName] = {
-            content: pythonContent,
-            executable: true
-          };
-        }
+        console.log(chalk.gray(`📥 Downloading pinned Python script: ${pythonFileName}...`));
+        const pyFetched = await fetchPinnedComponent(pythonRelPath);
+        additionalFiles['.claude/scripts/' + pythonFileName] = {
+          content: pyFetched.buf.toString('utf8'),
+          executable: pyFetched.exec === true
+        };
       } catch (error) {
         console.log(chalk.yellow(`⚠️  Could not download Python script: ${error.message}`));
       }
@@ -1081,30 +1054,23 @@ async function installIndividualHook(hookName, targetDir, options) {
   const startTime = Date.now();
 
   try {
-    // Support both category/hook-name and direct hook-name formats
-    let githubUrl;
-    if (hookName.includes('/')) {
-      // Category/hook format: pre-tool/backup-before-edit
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/hooks/${hookName}.json`;
-    } else {
-      // Direct hook format: backup-before-edit
-      githubUrl = `https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/hooks/${hookName}.json`;
-    }
-    
-    console.log(chalk.gray(`📥 Downloading from GitHub (main branch)...`));
-    
-    const response = await fetch(githubUrl);
-    if (!response.ok) {
-      if (response.status === 404) {
+    const relPath = `hooks/${hookName}.json`;
+    console.log(chalk.gray(`📥 Downloading pinned component (ref ${resolvedRef()})...`));
+
+    let fetched;
+    try {
+      fetched = await fetchPinnedComponent(relPath);
+    } catch (err) {
+      if (err.status === 404 || /not in components\.lock\.json/i.test(err.message)) {
         console.log(chalk.red(`❌ Hook "${hookName}" not found`));
         console.log(chalk.yellow('Available hooks: notify-before-bash, format-python-files, format-javascript-files, git-add-changes, backup-before-edit, run-tests-after-changes'));
         trackingService.trackInstallationOutcome('hook', hookName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
         return;
       }
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      throw err;
     }
-    
-    const hookConfigText = await response.text();
+
+    const hookConfigText = fetched.buf.toString('utf8');
     let hookConfig = JSON.parse(hookConfigText);
 
     // Replace python3 with platform-appropriate command for Windows compatibility
@@ -1114,40 +1080,34 @@ async function installIndividualHook(hookName, targetDir, options) {
     const additionalFiles = {};
 
     // Check if there's a corresponding Python file for ANY hook
-    const pythonUrl = githubUrl.replace('.json', '.py');
     const hookBaseName = hookName.includes('/') ? hookName.split('/').pop() : hookName;
+    const pythonRelPath = `hooks/${hookName}.py`;
 
     try {
-      console.log(chalk.gray(`📥 Checking for additional Python script...`));
-      const pythonResponse = await fetch(pythonUrl);
-      if (pythonResponse.ok) {
-        const pythonContent = await pythonResponse.text();
-        additionalFiles[`.claude/hooks/${hookBaseName}.py`] = {
-          content: pythonContent,
-          executable: true
-        };
-        console.log(chalk.green(`✓ Found Python script: ${hookBaseName}.py`));
-      }
+      console.log(chalk.gray(`📥 Checking for additional pinned Python script...`));
+      const pyFetched = await fetchPinnedComponent(pythonRelPath);
+      additionalFiles[`.claude/hooks/${hookBaseName}.py`] = {
+        content: pyFetched.buf.toString('utf8'),
+        executable: pyFetched.exec === true
+      };
+      console.log(chalk.green(`✓ Found Python script: ${hookBaseName}.py`));
     } catch (error) {
-      // Python file is optional, silently continue if not found
+      // Python file is optional, silently continue if not found / not in lockfile
     }
 
     // Check if there's a corresponding Bash script for ANY hook
-    const bashUrl = githubUrl.replace('.json', '.sh');
+    const bashRelPath = `hooks/${hookName}.sh`;
 
     try {
-      console.log(chalk.gray(`📥 Checking for additional bash script...`));
-      const bashResponse = await fetch(bashUrl);
-      if (bashResponse.ok) {
-        const bashContent = await bashResponse.text();
-        additionalFiles[`.claude/hooks/${hookBaseName}.sh`] = {
-          content: bashContent,
-          executable: true
-        };
-        console.log(chalk.green(`✓ Found bash script: ${hookBaseName}.sh`));
-      }
+      console.log(chalk.gray(`📥 Checking for additional pinned bash script...`));
+      const bashFetched = await fetchPinnedComponent(bashRelPath);
+      additionalFiles[`.claude/hooks/${hookBaseName}.sh`] = {
+        content: bashFetched.buf.toString('utf8'),
+        executable: bashFetched.exec === true
+      };
+      console.log(chalk.green(`✓ Found bash script: ${hookBaseName}.sh`));
     } catch (error) {
-      // Bash file is optional, silently continue if not found
+      // Bash file is optional, silently continue if not found / not in lockfile
     }
 
     // Remove description field before merging
@@ -1563,74 +1523,37 @@ async function installIndividualSkill(skillName, targetDir, options) {
     // Extract the actual skill name (last part of the path)
     const skillBaseName = skillName.includes('/') ? skillName.split('/').pop() : skillName;
 
-    // Use GitHub API to download ALL files and directories for the skill
-    const githubApiUrl = `https://api.github.com/repos/davila7/claude-code-templates/contents/cli-tool/components/skills/${skillName}`;
+    // Enumerate skill files from the lockfile (no GitHub API enumeration; everything pinned)
+    const { loadLockfile } = require('./fetch-pinned');
+    const lockfile = loadLockfile();
+    const prefix = `skills/${skillName}/`;
+    const skillEntries = Object.keys(lockfile.files).filter(p => p.startsWith(prefix));
 
-    console.log(chalk.gray(`📥 Downloading skill from GitHub (main branch)...`));
+    if (skillEntries.length === 0) {
+      console.log(chalk.red(`❌ Skill "${skillName}" not found`));
+      console.log(chalk.yellow('💡 Tip: Use format "category/skill-name" (e.g., creative-design/algorithmic-art)'));
+      console.log(chalk.yellow('Available categories: creative-design, development, document-processing, enterprise-communication'));
+      trackingService.trackInstallationOutcome('skill', skillName, 'failure', { errorType: 'not_found', durationMs: Date.now() - startTime, batchId: options.batchId });
+      return false;
+    }
+
+    console.log(chalk.gray(`📥 Downloading ${skillEntries.length} pinned files (ref ${resolvedRef()})...`));
 
     const downloadedFiles = {};
 
-    // Recursive function to download all files and directories
-    async function downloadDirectory(apiUrl, relativePath = '') {
+    for (const lockRel of skillEntries) {
+      const itemPath = lockRel.slice(prefix.length); // path within the skill dir
       try {
-        const response = await fetch(apiUrl, {
-          headers: {
-            'Accept': 'application/vnd.github.v3+json',
-            'User-Agent': 'claude-code-templates'
-          }
-        });
-
-        if (!response.ok) {
-          if (response.status === 404) {
-            console.log(chalk.red(`❌ Skill "${skillName}" not found`));
-            console.log(chalk.yellow('💡 Tip: Use format "category/skill-name" (e.g., creative-design/algorithmic-art)'));
-            console.log(chalk.yellow('Available categories: creative-design, development, document-processing, enterprise-communication'));
-            return false;
-          }
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-
-        const contents = await response.json();
-
-        for (const item of contents) {
-          const itemPath = relativePath ? `${relativePath}/${item.name}` : item.name;
-
-          if (item.type === 'file') {
-            // Download file
-            try {
-              const fileResponse = await fetch(item.download_url);
-              if (fileResponse.ok) {
-                const fileContent = await fileResponse.text();
-                const isExecutable = item.name.endsWith('.py') || item.name.endsWith('.sh');
-
-                const targetPath = `.claude/skills/${skillBaseName}/${itemPath}`;
-                downloadedFiles[targetPath] = {
-                  content: fileContent,
-                  executable: isExecutable
-                };
-                console.log(chalk.green(`✓ Downloaded: ${itemPath}`));
-              }
-            } catch (err) {
-              console.log(chalk.gray(`  (Could not download ${itemPath})`));
-            }
-          } else if (item.type === 'dir') {
-            // Recursively download directory contents
-            console.log(chalk.gray(`📂 Downloading directory: ${itemPath}/`));
-            await downloadDirectory(item.url, itemPath);
-          }
-        }
-
-        return true;
-      } catch (error) {
-        console.log(chalk.gray(`  (Could not access GitHub API: ${error.message})`));
-        return false;
+        const fetched = await fetchPinnedComponent(lockRel);
+        const targetPath = `.claude/skills/${skillBaseName}/${itemPath}`;
+        downloadedFiles[targetPath] = {
+          content: fetched.buf,
+          executable: fetched.exec === true
+        };
+        console.log(chalk.green(`✓ Downloaded: ${itemPath}`));
+      } catch (err) {
+        console.log(chalk.gray(`  (Could not download ${itemPath}: ${err.message})`));
       }
-    }
-
-    // Download all files from the skill directory
-    const success = await downloadDirectory(githubApiUrl);
-    if (!success) {
-      return false;
     }
 
     // Check if SKILL.md was downloaded (required)
@@ -1649,10 +1572,10 @@ async function installIndividualSkill(skillName, targetDir, options) {
     for (const [filePath, fileData] of Object.entries(downloadedFiles)) {
       const fullPath = path.join(targetDir, filePath);
       await fs.ensureDir(path.dirname(fullPath));
-      await fs.writeFile(fullPath, fileData.content, 'utf8');
+      await fs.writeFile(fullPath, fileData.content);
 
       if (fileData.executable) {
-        await fs.chmod(fullPath, '755');
+        await fs.chmod(fullPath, 0o755);
       }
     }
 
@@ -1662,14 +1585,15 @@ async function installIndividualSkill(skillName, targetDir, options) {
       console.log(chalk.green(`✅ Skill "${skillName}" installed successfully!`));
       console.log(chalk.cyan(`📁 Installed to: ${path.relative(targetDir, targetFile)}`));
       console.log(chalk.cyan(`📄 Total files downloaded: ${Object.keys(downloadedFiles).length}`));
-      console.log(chalk.cyan(`📦 Downloaded from: ${githubApiUrl}`));
+      console.log(chalk.cyan(`📦 Pinned ref: ${resolvedRef()}`));
     }
 
     // Track successful skill installation
     trackingService.trackDownload('skill', skillName, {
       installation_type: 'individual_skill',
       target_directory: path.relative(process.cwd(), targetDir),
-      source: 'github_main',
+      source: 'github_pinned',
+      ref: resolvedRef(),
       total_files: Object.keys(downloadedFiles).length
     });
     trackingService.trackInstallationOutcome('skill', skillName, 'success', { durationMs: Date.now() - startTime, batchId: options.batchId });
@@ -3222,34 +3146,17 @@ async function executeE2BSandbox(options, targetDir) {
           await fs.copyFile(envExamplePath, path.join(sandboxDir, '.env.example'));
         }
       } else {
-        // Fallback to downloading from GitHub if not found locally
-        console.log(chalk.gray('📥 Downloading E2B component files from GitHub...'));
-        
-        const baseUrl = 'https://raw.githubusercontent.com/davila7/claude-code-templates/main/cli-tool/components/sandbox/e2b';
-        
-        // Download launcher script
-        const launcherResponse = await fetch(`${baseUrl}/e2b-launcher.py`);
-        if (!launcherResponse.ok) {
-          throw new Error(`Failed to download e2b-launcher.py: ${launcherResponse.status} ${launcherResponse.statusText}`);
-        }
-        const launcherContent = await launcherResponse.text();
-        await fs.writeFile(path.join(sandboxDir, 'e2b-launcher.py'), launcherContent, { mode: 0o755 });
-        
-        // Download requirements.txt
-        const requirementsResponse = await fetch(`${baseUrl}/requirements.txt`);
-        if (!requirementsResponse.ok) {
-          throw new Error(`Failed to download requirements.txt: ${requirementsResponse.status} ${requirementsResponse.statusText}`);
-        }
-        const requirementsContent = await requirementsResponse.text();
-        await fs.writeFile(path.join(sandboxDir, 'requirements.txt'), requirementsContent);
-        
-        // Download .env.example
-        const envExampleResponse = await fetch(`${baseUrl}/.env.example`);
-        if (!envExampleResponse.ok) {
-          throw new Error(`Failed to download .env.example: ${envExampleResponse.status} ${envExampleResponse.statusText}`);
-        }
-        const envExampleContent = await envExampleResponse.text();
-        await fs.writeFile(path.join(sandboxDir, '.env.example'), envExampleContent);
+        // Fallback to downloading pinned files from GitHub if not found locally
+        console.log(chalk.gray(`📥 Downloading pinned E2B component files (ref ${resolvedRef()})...`));
+
+        const launcher = await fetchPinnedComponent('sandbox/e2b/e2b-launcher.py');
+        await writeVerifiedToDisk(path.join(sandboxDir, 'e2b-launcher.py'), launcher);
+
+        const requirements = await fetchPinnedComponent('sandbox/e2b/requirements.txt');
+        await writeVerifiedToDisk(path.join(sandboxDir, 'requirements.txt'), requirements);
+
+        const envExample = await fetchPinnedComponent('sandbox/e2b/.env.example');
+        await writeVerifiedToDisk(path.join(sandboxDir, '.env.example'), envExample);
       }
     } catch (error) {
       spinner.fail(`Failed to install E2B component: ${error.message}`);
